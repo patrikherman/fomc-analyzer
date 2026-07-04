@@ -1,0 +1,32 @@
+# Data
+data/*.csv
+data/*.json
+data/*.pkl
+data/*.parquet
+
+# Models
+models/
+*.pt
+*.bin
+*.safetensors
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Gradio
+flagged/
