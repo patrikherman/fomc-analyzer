@@ -18,6 +18,7 @@ References:
 
 import re
 from dataclasses import dataclass
+from typing import List
 
 
 # Curated word lists for FOMC statement language.
@@ -100,8 +101,8 @@ class ToneScore:
     score: float               # -1 (dovish) to +1 (hawkish)
     hawkish_count: int
     dovish_count: int
-    hawkish_matches: list[str]  # which terms matched
-    dovish_matches: list[str]
+    hawkish_matches: List[str]  # which terms matched
+    dovish_matches: List[str]
     label: str                 # "Hawkish", "Dovish", "Neutral"
 
     @property

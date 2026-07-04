@@ -19,6 +19,7 @@ Usage:
 
 import re
 from dataclasses import dataclass, field
+from typing import Optional
 
 import numpy as np
 import torch
@@ -36,8 +37,8 @@ MODIFIED_THRESHOLD = 0.55    # between this and MATCH = "modified"
 class SentenceDiff:
     """A single sentence-level diff result."""
     status: str                     # "unchanged", "modified", "added", "removed"
-    new_sentence: str | None        # the sentence in the new statement
-    old_sentence: str | None        # the matched sentence in the old statement
+    new_sentence: Optional[str]        # the sentence in the new statement
+    old_sentence: Optional[str]      # the matched sentence in the old statement
     similarity: float               # cosine similarity (0 if added/removed)
     change_magnitude: float         # 1 - similarity, higher = bigger change
 

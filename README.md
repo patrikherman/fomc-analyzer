@@ -67,7 +67,7 @@ Baseline dictionary scorer on 224 statements (2000–2026):
 ## Setup
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/fomc-analyzer.git
+git clone https://huggingface.co/spaces/prherman/FOMC_sentiment_analysis
 cd fomc-analyzer
 python -m venv .venv
 source .venv/bin/activate

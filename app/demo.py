@@ -3,10 +3,8 @@ FOMC Statement Analyzer — Gradio Demo
 
 Three tabs:
 1. Statement Diff: pick two dates, see what changed
-2. Tone Timeline: hawkish/dovish score across all meetings 
+2. Tone Timeline: hawkish/dovish score across all meetings
 3. Similar Statements: find past statements with similar language
-
-Fast version — dictionary scorer, no fine-tuned model yet.
 
 Usage:
     python app/demo.py
@@ -15,7 +13,6 @@ Usage:
 import sys
 from pathlib import Path
 
-# Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 import gradio as gr
@@ -37,7 +34,20 @@ statements = pd.read_csv(DATA_DIR / "statements.csv")
 statements["date"] = pd.to_datetime(statements["date"])
 dates = statements["date"].dt.strftime("%Y-%m-%d").tolist()
 
-# Pre-compute tone scores for all statements
+# Load market returns if available
+returns_path = DATA_DIR / "statements_with_returns.csv"
+has_returns = returns_path.exists()
+if has_returns:
+    returns_df = pd.read_csv(returns_path)
+    returns_df["date"] = pd.to_datetime(returns_df["date"])
+    returns_map = dict(zip(
+        returns_df["date"].dt.strftime("%Y-%m-%d"),
+        returns_df["return_0d"]
+    ))
+else:
+    returns_map = {}
+
+# Pre-compute tone scores
 print("Scoring all statements...")
 tone_scores = []
 for _, row in statements.iterrows():
@@ -51,38 +61,64 @@ for _, row in statements.iterrows():
     })
 tone_df = pd.DataFrame(tone_scores)
 
-# Lazy-load the differ (needs sentence-transformers model download)
+# Lazy-load models
 _differ = None
+_embeddings = None
 
 def get_differ():
     global _differ
     if _differ is None:
-        print("Loading sentence-transformer model (first time only)...")
+        print("Loading sentence-transformer model...")
         _differ = StatementDiffer("all-MiniLM-L6-v2")
     return _differ
+
+def get_embeddings():
+    """Pre-compute statement-level embeddings for similarity search."""
+    global _embeddings
+    if _embeddings is None:
+        differ = get_differ()
+        print("Computing statement embeddings...")
+        texts = statements["text"].tolist()
+        _embeddings = differ.model.encode(
+            texts, convert_to_numpy=True,
+            normalize_embeddings=True, show_progress_bar=True
+        )
+    return _embeddings
 
 
 # ---------------------------------------------------------------------------
 # Tab 1: Diff View
 # ---------------------------------------------------------------------------
-def format_diff_html(old_date: str, new_date: str) -> str:
-    """Generate an HTML diff view between two statements."""
+def format_diff_html(old_date, new_date):
     old_row = statements[statements["date"] == pd.Timestamp(old_date)]
     new_row = statements[statements["date"] == pd.Timestamp(new_date)]
 
     if old_row.empty or new_row.empty:
-        return "<p>Statement not found for selected date.</p>"
+        return "<p>Statement not found.</p>"
 
     old_text = old_row.iloc[0]["text"]
     new_text = new_row.iloc[0]["text"]
 
     differ = get_differ()
     result = differ.diff(old_text, new_text, old_date, new_date)
-
-    # Also get tone shift
     shift = score_tone_shift(old_text, new_text)
 
-    # Build HTML
+    # Market return info
+    ret_old = returns_map.get(old_date)
+    ret_new = returns_map.get(new_date)
+    ret_html = ""
+    if ret_new is not None:
+        ret_color = "#6bcb77" if ret_new > 0 else "#ff6b6b"
+        ret_html = f"""
+            <div style="background: #1a1a2e; color: #e0e0e0; padding: 12px 18px;
+                        border-radius: 8px; flex: 1; min-width: 200px;">
+                <div style="font-size: 12px; opacity: 0.7; text-transform: uppercase;
+                            letter-spacing: 0.5px;">SPY Reaction</div>
+                <div style="font-size: 28px; font-weight: 700; color: {ret_color};">
+                    {ret_new:+.2%}</div>
+                <div style="font-size: 13px; opacity: 0.8;">same-day return</div>
+            </div>"""
+
     html = f"""
     <div style="font-family: 'Inter', system-ui, sans-serif; max-width: 800px;">
         <div style="display: flex; gap: 16px; margin-bottom: 20px; flex-wrap: wrap;">
@@ -105,6 +141,7 @@ def format_diff_html(old_date: str, new_date: str) -> str:
                 };">{shift['shift']:+.3f}</div>
                 <div style="font-size: 13px; opacity: 0.8;">{shift['interpretation']}</div>
             </div>
+            {ret_html}
             <div style="background: #1a1a2e; color: #e0e0e0; padding: 12px 18px;
                         border-radius: 8px; flex: 1; min-width: 200px;">
                 <div style="font-size: 12px; opacity: 0.7; text-transform: uppercase;
@@ -163,8 +200,7 @@ def format_diff_html(old_date: str, new_date: str) -> str:
     return html
 
 
-def on_new_date_change(new_date: str):
-    """When the user picks a new date, auto-select the previous meeting."""
+def on_new_date_change(new_date):
     idx = dates.index(new_date) if new_date in dates else -1
     if idx > 0:
         return dates[idx - 1]
@@ -175,7 +211,6 @@ def on_new_date_change(new_date: str):
 # Tab 2: Tone Timeline
 # ---------------------------------------------------------------------------
 def plot_tone_timeline():
-    """Plot hawkish/dovish scores across all meetings."""
     fig, ax = plt.subplots(figsize=(12, 5))
     fig.patch.set_facecolor("#0d1117")
     ax.set_facecolor("#0d1117")
@@ -183,19 +218,17 @@ def plot_tone_timeline():
     dates_plot = tone_df["date"]
     scores = tone_df["score"]
 
-    # Color by sign
     colors = ["#ff6b6b" if s > 0 else "#6bcb77" if s < 0 else "#888"
               for s in scores]
 
     ax.bar(dates_plot, scores, color=colors, width=20, alpha=0.7)
 
-    # Add a rolling average
     rolling = scores.rolling(window=5, center=True).mean()
     ax.plot(dates_plot, rolling, color="#ffd93d", linewidth=2, alpha=0.8,
             label="5-meeting rolling avg")
 
     ax.axhline(y=0, color="#444", linewidth=0.5)
-    ax.set_ylabel("← Dovish    Hawkish →", color="#aaa", fontsize=11)
+    ax.set_ylabel(u"\u2190 Dovish    Hawkish \u2192", color="#aaa", fontsize=11)
     ax.set_xlabel("")
     ax.tick_params(colors="#888")
     ax.spines["top"].set_visible(False)
@@ -213,72 +246,131 @@ def plot_tone_timeline():
 
 
 def get_tone_table():
-    """Return a styled dataframe of recent tone scores."""
     recent = tone_df.tail(20).copy()
     recent["date_str"] = recent["date"].dt.strftime("%Y-%m-%d")
     recent["score_fmt"] = recent["score"].apply(lambda x: f"{x:+.4f}")
-
-    # Compute shift from previous
     recent["shift"] = recent["score"].diff()
     recent["shift_fmt"] = recent["shift"].apply(
-        lambda x: f"{x:+.4f}" if pd.notna(x) else "—"
+        lambda x: f"{x:+.4f}" if pd.notna(x) else u"\u2014"
     )
-
     return recent[["date_str", "label", "score_fmt", "shift_fmt"]].rename(
-        columns={
-            "date_str": "Date",
-            "label": "Tone",
-            "score_fmt": "Score",
-            "shift_fmt": "Shift",
-        }
+        columns={"date_str": "Date", "label": "Tone",
+                 "score_fmt": "Score", "shift_fmt": "Shift"}
     )
 
 
 # ---------------------------------------------------------------------------
-# Tab 3: Custom Text Analysis
+# Tab 3: Similar Statements
 # ---------------------------------------------------------------------------
-def analyze_custom_text(text: str) -> str:
-    """Score arbitrary text for hawkish/dovish tone."""
-    if not text.strip():
-        return "Paste a statement or excerpt to analyze."
+def find_similar(target_date, n_results=5):
+    """Find statements most similar to the selected one."""
+    embeddings = get_embeddings()
 
-    ts = score_statement(text)
+    idx = dates.index(target_date) if target_date in dates else -1
+    if idx < 0:
+        return "<p>Statement not found.</p>"
 
+    target_emb = embeddings[idx]
+
+    # Cosine similarity (embeddings are normalized)
+    similarities = embeddings @ target_emb
+
+    # Get top N+1 (excluding self), sorted by similarity
+    ranked = np.argsort(similarities)[::-1]
+    results = []
+    for i in ranked:
+        if i == idx:
+            continue
+        if len(results) >= n_results:
+            break
+        date_str = dates[i]
+        sim = similarities[i]
+        ret = returns_map.get(date_str)
+        tone = tone_scores[i]
+        results.append({
+            "rank": len(results) + 1,
+            "date": date_str,
+            "similarity": sim,
+            "return": ret,
+            "tone_label": tone["label"],
+            "tone_score": tone["score"],
+            "text_preview": statements.iloc[i]["text"][:200],
+        })
+
+    # Get target info
+    target_ret = returns_map.get(target_date)
+    target_tone = tone_scores[idx]
+
+    # Build HTML
     html = f"""
-    <div style="font-family: 'Inter', system-ui, sans-serif;">
-        <div style="background: #1a1a2e; padding: 16px; border-radius: 8px;
-                    margin-bottom: 16px; color: #e0e0e0;">
-            <div style="font-size: 32px; font-weight: 700; color: {
-                '#ff6b6b' if ts.score > 0 else '#6bcb77' if ts.score < 0 else '#ffd93d'
-            };">{ts.label_with_strength}</div>
-            <div style="font-size: 18px; color: #aaa; margin-top: 4px;">
-                Score: {ts.score:+.4f}
+    <div style="font-family: 'Inter', system-ui, sans-serif; max-width: 800px;">
+        <div style="background: #1a1a2e; color: #e0e0e0; padding: 16px;
+                    border-radius: 8px; margin-bottom: 20px;">
+            <div style="font-size: 12px; opacity: 0.7; text-transform: uppercase;
+                        letter-spacing: 0.5px; margin-bottom: 8px;">Selected Statement</div>
+            <div style="font-size: 20px; font-weight: 700;">{target_date}</div>
+            <div style="font-size: 13px; color: #aaa; margin-top: 4px;">
+                Tone: {target_tone['label']} ({target_tone['score']:+.4f})
+                {f' &nbsp;|&nbsp; SPY: <span style="color: {chr(34)}#6bcb77{chr(34) if target_ret and target_ret > 0 else chr(34)}#ff6b6b{chr(34)}">{target_ret:+.2%}</span>' if target_ret is not None else ''}
             </div>
         </div>
-        <div style="display: flex; gap: 16px; flex-wrap: wrap;">
-            <div style="flex: 1; min-width: 250px;">
-                <div style="font-size: 12px; text-transform: uppercase;
-                            letter-spacing: 1px; color: #ff6b6b; margin-bottom: 8px;
-                            font-weight: 600;">
-                    Hawkish terms ({ts.hawkish_count})
-                </div>
-                <div style="color: #ccc; font-size: 13px; line-height: 1.8;">
-                    {', '.join(sorted(set(ts.hawkish_matches))) or 'None found'}
-                </div>
-            </div>
-            <div style="flex: 1; min-width: 250px;">
-                <div style="font-size: 12px; text-transform: uppercase;
-                            letter-spacing: 1px; color: #6bcb77; margin-bottom: 8px;
-                            font-weight: 600;">
-                    Dovish terms ({ts.dovish_count})
-                </div>
-                <div style="color: #ccc; font-size: 13px; line-height: 1.8;">
-                    {', '.join(sorted(set(ts.dovish_matches))) or 'None found'}
-                </div>
-            </div>
+        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
+                    color: #888; margin-bottom: 12px; font-weight: 600;">
+            Most similar past statements
         </div>
-    </div>
     """
+
+    for r in results:
+        ret_str = ""
+        if r["return"] is not None:
+            ret_color = "#6bcb77" if r["return"] > 0 else "#ff6b6b"
+            ret_str = f'<span style="color: {ret_color}; font-weight: 600;">{r["return"]:+.2%}</span>'
+
+        html += f"""
+        <div style="padding: 14px 16px; margin: 8px 0; background: #161b22;
+                    border-radius: 8px; border-left: 3px solid
+                    {'#6bcb77' if r['similarity'] > 0.95 else '#ffd93d' if r['similarity'] > 0.90 else '#888'};">
+            <div style="display: flex; justify-content: space-between; align-items: center;
+                        margin-bottom: 8px;">
+                <div>
+                    <span style="font-size: 16px; font-weight: 700; color: #e0e0e0;">
+                        {r['date']}
+                    </span>
+                    <span style="font-size: 12px; color: #888; margin-left: 12px;">
+                        similarity: {r['similarity']:.3f}
+                    </span>
+                </div>
+                <div style="font-size: 14px;">
+                    {ret_str}
+                </div>
+            </div>
+            <div style="font-size: 12px; color: #aaa; margin-bottom: 6px;">
+                {r['tone_label']} ({r['tone_score']:+.4f})
+            </div>
+            <div style="font-size: 13px; color: #888; line-height: 1.5;">
+                {r['text_preview']}...
+            </div>
+        </div>"""
+
+    # Summary: average return of similar statements
+    similar_returns = [r["return"] for r in results if r["return"] is not None]
+    if similar_returns:
+        avg_ret = np.mean(similar_returns)
+        avg_color = "#6bcb77" if avg_ret > 0 else "#ff6b6b"
+        html += f"""
+        <div style="margin-top: 20px; padding: 12px 16px; background: #1a1a2e;
+                    border-radius: 8px; color: #e0e0e0; font-size: 13px;">
+            Average SPY reaction after the {len(similar_returns)} most similar
+            past statements:
+            <span style="color: {avg_color}; font-weight: 700; font-size: 16px;
+                         margin-left: 8px;">{avg_ret:+.2%}</span>
+            <div style="font-size: 11px; color: #666; margin-top: 4px;">
+                This is descriptive, not predictive. Past similarity does not
+                imply future returns.
+            </div>
+        </div>"""
+
+    html += "</div>"
     return html
 
 
@@ -311,7 +403,7 @@ def build_app():
                         "Selecting a date auto-picks the previous meeting.")
             with gr.Row():
                 new_date = gr.Dropdown(
-                    choices=dates[::-1],  # most recent first
+                    choices=dates[::-1],
                     value=dates[-1] if dates else None,
                     label="Current Statement",
                 )
@@ -323,42 +415,32 @@ def build_app():
             diff_btn = gr.Button("Compare", variant="primary")
             diff_output = gr.HTML()
 
-            new_date.change(
-                fn=on_new_date_change,
-                inputs=[new_date],
-                outputs=[old_date],
-            )
-            diff_btn.click(
-                fn=format_diff_html,
-                inputs=[old_date, new_date],
-                outputs=[diff_output],
-            )
+            new_date.change(fn=on_new_date_change, inputs=[new_date],
+                          outputs=[old_date])
+            diff_btn.click(fn=format_diff_html, inputs=[old_date, new_date],
+                         outputs=[diff_output])
 
         with gr.Tab("Tone Timeline"):
             gr.Markdown("Hawkish/dovish tone score across all FOMC meetings "
                         "since 2000. Dictionary-based baseline scorer.")
             timeline_plot = gr.Plot()
-            tone_table = gr.Dataframe(
-                value=get_tone_table(),
-                label="Last 20 meetings",
-            )
+            tone_table = gr.Dataframe(value=get_tone_table(),
+                                      label="Last 20 meetings")
             app.load(fn=plot_tone_timeline, outputs=[timeline_plot])
 
-        with gr.Tab("Analyze Text"):
-            gr.Markdown("Paste any text — a statement, an excerpt, your own "
-                        "notes — and get a hawkish/dovish score.")
-            text_input = gr.Textbox(
-                lines=8,
-                placeholder="Paste FOMC statement text here...",
-                label="Text to analyze",
+        with gr.Tab("Similar Statements"):
+            gr.Markdown("Find past statements with the most similar language. "
+                        "Shows what the market did after each — descriptive, "
+                        "not predictive.")
+            similar_date = gr.Dropdown(
+                choices=dates[::-1],
+                value=dates[-1] if dates else None,
+                label="Select a statement",
             )
-            analyze_btn = gr.Button("Score", variant="primary")
-            analysis_output = gr.HTML()
-            analyze_btn.click(
-                fn=analyze_custom_text,
-                inputs=[text_input],
-                outputs=[analysis_output],
-            )
+            similar_btn = gr.Button("Find Similar", variant="primary")
+            similar_output = gr.HTML()
+            similar_btn.click(fn=find_similar, inputs=[similar_date],
+                            outputs=[similar_output])
 
     return app
 
